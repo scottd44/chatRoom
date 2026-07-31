@@ -6,6 +6,9 @@ export const THEME_PRESET_IDS = [
   'vibrantTropical',
   'coastalBlue',
   'monoNoir',
+  'galleryWhite',
+  'duskViolet',
+  'sunbleached',
 ]
 
 export const ALBUM_THEME_PRESETS = {
@@ -78,6 +81,38 @@ export const ALBUM_THEME_PRESETS = {
     isDark: true,
     mapStyle: 'dark',
     heroOverlay: 'linear-gradient(to top, rgba(17,17,20,0.92), rgba(17,17,20,0.15) 55%, transparent)',
+  },
+  // Museum wall: paper-white, enormous serif display type, sharp corners.
+  galleryWhite: {
+    palette: { background: '#faf9f7', surface: '#efece7', accent: '#8a7355', text: '#1c1a17' },
+    fontHeading: "'Cormorant Garamond', Georgia, serif",
+    fontBody: "'DM Sans', system-ui, sans-serif",
+    cornerRadius: 'none',
+    spacingDensity: 'spacious',
+    isDark: false,
+    mapStyle: 'light',
+    heroOverlay: 'linear-gradient(to top, rgba(28,26,23,0.72), rgba(28,26,23,0.08) 58%, transparent)',
+  },
+  duskViolet: {
+    palette: { background: '#15111f', surface: '#211a30', accent: '#b39ddb', text: '#efe9f7' },
+    fontHeading: "'Space Grotesk', system-ui, sans-serif",
+    fontBody: "'DM Sans', system-ui, sans-serif",
+    cornerRadius: 'large',
+    spacingDensity: 'comfortable',
+    isDark: true,
+    mapStyle: 'dark',
+    heroOverlay: 'linear-gradient(to top, rgba(21,17,31,0.93), rgba(21,17,31,0.15) 58%, transparent)',
+  },
+  // Faded summer print: warm paper, low contrast, generous spacing.
+  sunbleached: {
+    palette: { background: '#fbf3e7', surface: '#f3e6d2', accent: '#c96f4a', text: '#463527' },
+    fontHeading: "'Cormorant Garamond', Georgia, serif",
+    fontBody: "'Work Sans', system-ui, sans-serif",
+    cornerRadius: 'medium',
+    spacingDensity: 'spacious',
+    isDark: false,
+    mapStyle: 'light',
+    heroOverlay: 'linear-gradient(to top, rgba(70,53,39,0.7), rgba(70,53,39,0.06) 58%, transparent)',
   },
 }
 

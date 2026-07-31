@@ -4,10 +4,12 @@ import AuthForm from './components/AuthForm'
 import Sidebar from './components/Sidebar'
 import AIStudio from './components/AIStudio'
 import ArtifactModal from './components/ArtifactModal'
+import GameRoomModal from './components/GameRoomModal'
 import AlbumsTab from './components/AlbumsTab'
 import AlbumModal from './components/AlbumModal'
 import { getOrCreateConversation } from './lib/conversations'
 import { useIsMobile } from './lib/useIsMobile'
+import { PROVIDER_OPTIONS, getSelectedProvider, setSelectedProvider } from './lib/modelSettings'
 
 function MessageTimestamp({ createdAt, isOwn }) {
   return (
@@ -83,8 +85,34 @@ function RichBubble({ isOwn, senderEmail, icon, title, onOpen, createdAt }) {
   )
 }
 
-function ChatBubble({ message, isOwn, senderEmail }) {
+function ChatBubble({ message, isOwn, senderEmail, userId }) {
   const [modalOpen, setModalOpen] = useState(false)
+
+  if (message.message_type === 'game') {
+    const sessionGone = message.game_session_id == null
+
+    return (
+      <div style={{ display: 'flex', justifyContent: isOwn ? 'flex-end' : 'flex-start', marginBottom: '10px' }}>
+        <RichBubble
+          isOwn={isOwn}
+          senderEmail={senderEmail}
+          icon="🎮 Live game"
+          title={message.artifact_title || 'Untitled game'}
+          onOpen={() => setModalOpen(true)}
+          createdAt={message.created_at}
+        />
+        {modalOpen && !sessionGone && (
+          <GameRoomModal
+            sessionId={message.game_session_id}
+            playerId={message.sender_id === userId ? 'host' : 'guest'}
+            fallbackTitle={message.artifact_title || 'Untitled game'}
+            fallbackHtml={message.artifact_html}
+            onClose={() => setModalOpen(false)}
+          />
+        )}
+      </div>
+    )
+  }
 
   if (message.message_type === 'artifact') {
     return (
@@ -109,17 +137,35 @@ function ChatBubble({ message, isOwn, senderEmail }) {
   }
 
   if (message.message_type === 'album') {
+    // albums.id is ON DELETE SET NULL on messages, so a deleted album leaves
+    // the shared message behind with nothing to open.
+    const albumDeleted = message.album_id == null
+
     return (
       <div style={{ display: 'flex', justifyContent: isOwn ? 'flex-end' : 'flex-start', marginBottom: '10px' }}>
-        <RichBubble
-          isOwn={isOwn}
-          senderEmail={senderEmail}
-          icon="🖼️ Photo album"
-          title={message.album_title || 'Untitled album'}
-          onOpen={() => setModalOpen(true)}
-          createdAt={message.created_at}
-        />
-        {modalOpen && (
+        {albumDeleted ? (
+          <div style={isOwn ? ownBubbleStyle({ opacity: 0.75 }) : otherBubbleStyle({ opacity: 0.75 })}>
+            {!isOwn && (
+              <div style={{ fontSize: '11px', opacity: 0.65, marginBottom: '4px', fontWeight: 600 }}>
+                {senderEmail}
+              </div>
+            )}
+            <div style={{ fontSize: '12.5px', opacity: 0.8, marginBottom: '4px' }}>🖼️ Photo album</div>
+            <div style={{ fontSize: '15px', fontWeight: 600 }}>{message.album_title || 'Untitled album'}</div>
+            <div style={{ fontSize: '12.5px', opacity: 0.75, marginTop: '4px' }}>No longer available</div>
+            <MessageTimestamp createdAt={message.created_at} isOwn={isOwn} />
+          </div>
+        ) : (
+          <RichBubble
+            isOwn={isOwn}
+            senderEmail={senderEmail}
+            icon="🖼️ Photo album"
+            title={message.album_title || 'Untitled album'}
+            onOpen={() => setModalOpen(true)}
+            createdAt={message.created_at}
+          />
+        )}
+        {modalOpen && !albumDeleted && (
           <AlbumModal albumId={message.album_id} onClose={() => setModalOpen(false)} />
         )}
       </div>
@@ -292,6 +338,7 @@ function ChatThread({ user, conversationId, otherUser, onBack }) {
               message={message}
               isOwn={message.sender_id === user.id}
               senderEmail={otherUser.email}
+              userId={user.id}
             />
           ))
         )}
@@ -431,6 +478,7 @@ function App() {
   const [session, setSession] = useState(null)
   const [checkingSession, setCheckingSession] = useState(true)
   const [activeTab, setActiveTab] = useState('chat') // 'chat' | 'studio' | 'albums'
+  const [aiProvider, setAiProvider] = useState(getSelectedProvider())
   const isMobile = useIsMobile()
 
   useEffect(() => {
@@ -529,6 +577,30 @@ function App() {
 
         <span style={{ fontSize: '13px', opacity: 0.9, display: 'flex', alignItems: 'center', gap: '10px' }}>
           {!isMobile && user.email}
+          <select
+            value={aiProvider}
+            onChange={(e) => {
+              setSelectedProvider(e.target.value)
+              setAiProvider(e.target.value)
+            }}
+            title="AI model used for AI Studio and Album generation"
+            style={{
+              background: 'rgba(255,255,255,0.06)',
+              border: '1px solid rgba(255,255,255,0.15)',
+              color: '#e2e8f0',
+              borderRadius: '8px',
+              padding: '5px 8px',
+              cursor: 'pointer',
+              fontSize: '12px',
+              fontWeight: 500,
+            }}
+          >
+            {PROVIDER_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id} style={{ color: '#0f172a' }}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
           <button
             onClick={() => supabase.auth.signOut()}
             style={{

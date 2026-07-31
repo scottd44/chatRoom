@@ -103,6 +103,46 @@ export async function insertPhotoRow({ albumId, ownerId, storagePath, caption, e
   return data
 }
 
+export async function renameAlbum(albumId, name) {
+  const { data, error } = await supabase
+    .from('albums')
+    .update({ name, updated_at: new Date().toISOString() })
+    .eq('id', albumId)
+    .select('*')
+    .single()
+
+  if (error) throw error
+  return data
+}
+
+// Deletes the album row first: that's the authoritative, user-visible action,
+// and it cascades to `photos` in one transaction. Storage cleanup runs after as
+// best-effort — if it fails the album is still gone everywhere it's visible,
+// and the leftover objects are unreachable rather than the reverse (files
+// deleted out from under rows that still exist, which would render as an album
+// full of broken images).
+//
+// `messages.album_id` is ON DELETE SET NULL, so an album shared into a chat
+// leaves the message in place with a null album_id — ChatBubble renders that as
+// "no longer available" rather than opening an empty viewer.
+export async function deleteAlbum(albumId) {
+  const { data: photoRows, error: listError } = await supabase
+    .from('photos')
+    .select('storage_path')
+    .eq('album_id', albumId)
+
+  if (listError) throw listError
+
+  const { error: deleteError } = await supabase.from('albums').delete().eq('id', albumId)
+  if (deleteError) throw deleteError
+
+  const paths = (photoRows ?? []).map((p) => p.storage_path).filter(Boolean)
+  if (paths.length > 0) {
+    const { error: storageError } = await supabase.storage.from('album-photos').remove(paths)
+    if (storageError) console.error('Album deleted, but its photo files could not be removed:', storageError)
+  }
+}
+
 export async function updateAlbumLayout(albumId, theme, layout, themePresetId) {
   const { data, error } = await supabase
     .from('albums')

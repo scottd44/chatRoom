@@ -1,6 +1,4 @@
-const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY
-const GEMINI_GENERATE_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent'
+import { generateVisionText } from './aiText'
 
 function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
@@ -30,10 +28,6 @@ async function fileToInlineImage(file, maxDim = 768) {
 
 // locationLabel: optional human-readable place (from reverseGeocode), hint: optional user-typed context
 export async function generateCaption(file, { locationLabel, hint } = {}) {
-  if (!GEMINI_API_KEY) {
-    throw new Error('Missing VITE_GEMINI_API_KEY in your .env.local')
-  }
-
   const image = await fileToInlineImage(file)
 
   const promptParts = [
@@ -42,24 +36,6 @@ export async function generateCaption(file, { locationLabel, hint } = {}) {
   if (locationLabel) promptParts.push(`It was taken near: ${locationLabel}.`)
   if (hint) promptParts.push(`Context from the person uploading it: ${hint}`)
 
-  const response = await fetch(`${GEMINI_GENERATE_ENDPOINT}?key=${GEMINI_API_KEY}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: promptParts.join(' ') }, { inlineData: image }],
-        },
-      ],
-    }),
-  })
-
-  if (!response.ok) {
-    throw new Error(`Gemini caption request failed (${response.status}): ${await response.text()}`)
-  }
-
-  const data = await response.json()
-  const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? ''
+  const text = await generateVisionText({ prompt: promptParts.join(' '), image })
   return text.trim().replace(/^["']|["']$/g, '')
 }

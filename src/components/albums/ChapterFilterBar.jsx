@@ -1,53 +1,70 @@
+import { useEffect, useRef } from 'react'
 import { scrollToChapter } from './chapterScroll'
 
-export default function ChapterFilterBar({ chapters, activeChapterId }) {
+export default function ChapterFilterBar({ chapters, activeChapterId, scrollRootRef }) {
+  const barRef = useRef(null)
+
+  // Keep the active tab in view as the reader scrolls past chapters, so the bar
+  // stays a usable position indicator on narrow screens.
+  useEffect(() => {
+    if (!activeChapterId || !barRef.current) return
+    const tab = barRef.current.querySelector(`[data-chapter-tab="${CSS.escape(activeChapterId)}"]`)
+    tab?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
+  }, [activeChapterId])
+
+  function tabStyle(isActive) {
+    return {
+      background: 'none',
+      border: 'none',
+      borderBottom: `2px solid ${isActive ? 'var(--accent-color)' : 'transparent'}`,
+      color: isActive ? 'var(--text-color)' : 'var(--text-soft)',
+      fontFamily: 'var(--font-body)',
+      fontSize: '13px',
+      fontWeight: isActive ? 600 : 400,
+      padding: '13px 12px',
+      cursor: 'pointer',
+      whiteSpace: 'nowrap',
+      flexShrink: 0,
+    }
+  }
+
   return (
-    <div
+    <nav
+      ref={barRef}
+      aria-label="Album chapters"
       style={{
         position: 'sticky',
         top: 0,
         zIndex: 10,
+        display: 'flex',
         backgroundColor: 'var(--bg-color)',
-        borderBottom: '1px solid var(--surface-color)',
+        borderBottom: '1px solid var(--border-color)',
         overflowX: 'auto',
-        whiteSpace: 'nowrap',
-        padding: '0 calc(var(--spacing) * 1.5)',
+        padding: '0 clamp(12px, 5vw, 60px)',
+        scrollbarWidth: 'none',
       }}
     >
       <button
-        onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-        style={{
-          background: 'none',
-          border: 'none',
-          borderBottom: !activeChapterId ? '2px solid var(--accent-color)' : '2px solid transparent',
-          color: 'var(--text-color)',
-          fontFamily: 'var(--font-body)',
-          fontSize: '13px',
-          padding: '12px 10px',
-          cursor: 'pointer',
-        }}
+        // The album can live inside a scroll container (Albums tab) or be the
+        // page itself (shared album modal) — scrollIntoView on the album root
+        // is correct in both, unlike window.scrollTo.
+        onClick={() => scrollRootRef?.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+        style={tabStyle(!activeChapterId)}
       >
-        All
+        Top
       </button>
+
       {chapters.map((chapter) => (
         <button
           key={chapter.chapterId}
+          data-chapter-tab={chapter.chapterId}
           onClick={() => scrollToChapter(chapter.chapterId)}
-          style={{
-            background: 'none',
-            border: 'none',
-            borderBottom: chapter.chapterId === activeChapterId ? '2px solid var(--accent-color)' : '2px solid transparent',
-            color: 'var(--text-color)',
-            fontFamily: 'var(--font-body)',
-            fontSize: '13px',
-            padding: '12px 10px',
-            cursor: 'pointer',
-          }}
+          style={tabStyle(chapter.chapterId === activeChapterId)}
         >
           {chapter.flagEmoji ? `${chapter.flagEmoji} ` : ''}
           {chapter.title}
         </button>
       ))}
-    </div>
+    </nav>
   )
 }

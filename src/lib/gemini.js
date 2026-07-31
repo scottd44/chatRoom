@@ -1,6 +1,4 @@
-const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY
-const GEMINI_STREAM_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:streamGenerateContent'
+import { streamAIText } from './aiText'
 
 const SYSTEM_INSTRUCTION = `You are an expert front-end engineer building tiny self-contained interactive HTML/CSS/JS widgets inside a live chat with a user.
 You can see the full conversation history, including the current full source of the widget (wrapped in <artifact> tags) and every instruction the user has given so far.
@@ -19,6 +17,12 @@ Rules for edits:
 - Keep each <search> snippet as short as possible while still uniquely identifying that spot in the file.
 - Use several small, targeted <edit> blocks instead of one giant block.
 - Keep the title the same unless the user asks to rename the widget.
+
+LIVE MULTIPLAYER: if the user asks for a game to play with a friend / another player / two players / live, or otherwise implies two people should share the same live game state, write it against the host page's \`window.gameRoom\` bridge (it is injected automatically — do not define it yourself, do not check if it exists first):
+- \`window.gameRoom.playerId\` is either \`'host'\` or \`'guest'\`; \`window.gameRoom.isHost\` is a boolean.
+- \`window.gameRoom.broadcastState(state)\` sends a JSON-serializable snapshot of the shared game state to the other player. Call it every time a local action changes state that both players must see (a move, a score, a turn change).
+- \`window.gameRoom.onState(callback)\` registers a callback invoked with the peer's latest \`state\` whenever they broadcast — apply it to local state and re-render.
+Design the game so exactly one shared \`state\` object captures everything both players need to see (board, turn, scores, etc), both players run the same rendering code, and turn-taking is enforced by checking \`gameRoom.playerId\` against whose turn \`state\` says it is. Do not attempt any other networking (no WebSockets, no fetch to a backend) — \`gameRoom\` is the only channel between the two players. For single-player widgets, ignore \`gameRoom\` entirely.
 
 Never include markdown code fences, explanations, or any text outside the single <artifact> or <edits> tag you output.`
 
@@ -52,62 +56,13 @@ function applyEdits(currentHtml, editsInner) {
 // currentHtml: the widget's current full source, required when the model responds in edit mode.
 // onDelta(chunkText, fullTextSoFar) fires as tokens stream in.
 export async function streamGenerateArtifact({ history, prompt, currentHtml, onDelta }) {
-  if (!GEMINI_API_KEY) {
-    throw new Error('Missing VITE_GEMINI_API_KEY in your .env.local')
-  }
+  const messages = [...history, { role: 'user', text: prompt }]
 
-  const contents = [
-    ...history.map((turn) => ({ role: turn.role, parts: [{ text: turn.text }] })),
-    { role: 'user', parts: [{ text: prompt }] },
-  ]
-
-  const response = await fetch(`${GEMINI_STREAM_ENDPOINT}?alt=sse&key=${GEMINI_API_KEY}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
-      contents,
-    }),
+  const fullText = await streamAIText({
+    system: SYSTEM_INSTRUCTION,
+    messages,
+    onDelta,
   })
-
-  if (!response.ok || !response.body) {
-    const errorText = await response.text()
-    throw new Error(`Gemini request failed (${response.status}): ${errorText}`)
-  }
-
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let fullText = ''
-
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''
-
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed.startsWith('data:')) continue
-
-      const jsonStr = trimmed.slice(5).trim()
-      if (!jsonStr) continue
-
-      try {
-        const parsed = JSON.parse(jsonStr)
-        const parts = parsed?.candidates?.[0]?.content?.parts ?? []
-        const delta = parts.map((p) => p.text ?? '').join('')
-        if (delta) {
-          fullText += delta
-          onDelta?.(delta, fullText)
-        }
-      } catch {
-        // partial/incomplete JSON chunk, ignore and wait for more data
-      }
-    }
-  }
 
   const artifactMatch = fullText.match(ARTIFACT_PATTERN)
   if (artifactMatch) {

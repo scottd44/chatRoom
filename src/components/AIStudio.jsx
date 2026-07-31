@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { supabase } from '../supabase'
 import { streamGenerateArtifact } from '../lib/gemini'
 import { getOrCreateConversation } from '../lib/conversations'
+import { loadStudioHistory, saveGeneration } from '../lib/studioHistory'
+import { createGameSession } from '../lib/gameSession'
 import { useIsMobile } from '../lib/useIsMobile'
 import ArtifactFrame from './ArtifactFrame'
 
@@ -10,6 +12,7 @@ export default function AIStudio({ user }) {
   const [prompt, setPrompt] = useState('')
   const [history, setHistory] = useState([]) // [{ role, text }] sent back to Gemini for context
   const [transcript, setTranscript] = useState([]) // [{ id, role, text }|{ id, role: 'model', title, html }]
+  const [historyLoaded, setHistoryLoaded] = useState(false)
   const [streamingText, setStreamingText] = useState('')
   const [generating, setGenerating] = useState(false)
   const [error, setError] = useState('')
@@ -18,6 +21,7 @@ export default function AIStudio({ user }) {
   const [targetUserId, setTargetUserId] = useState('')
   const [sharing, setSharing] = useState(false)
   const [shared, setShared] = useState(false)
+  const [liveShare, setLiveShare] = useState(true)
 
   const transcriptEndRef = useRef(null)
   const streamBoxRef = useRef(null)
@@ -33,6 +37,27 @@ export default function AIStudio({ user }) {
       if (!error) setProfiles(data)
     }
     fetchProfiles()
+  }, [user.id])
+
+  useEffect(() => {
+    let isMounted = true
+    async function restoreHistory() {
+      try {
+        const restored = await loadStudioHistory(user.id)
+        if (!isMounted) return
+        setTranscript(restored.transcript)
+        setHistory(restored.history)
+        setActiveArtifact(restored.activeArtifact)
+      } catch (err) {
+        if (isMounted) setError(err.message)
+      } finally {
+        if (isMounted) setHistoryLoaded(true)
+      }
+    }
+    restoreHistory()
+    return () => {
+      isMounted = false
+    }
   }, [user.id])
 
   useEffect(() => {
@@ -75,6 +100,19 @@ export default function AIStudio({ user }) {
         { id: crypto.randomUUID(), role: 'model', title: result.title, html: result.html, type: result.type },
       ])
       setActiveArtifact({ title: result.title, html: result.html })
+
+      try {
+        await saveGeneration(user.id, {
+          prompt: trimmedPrompt,
+          title: result.title,
+          html: result.html,
+          type: result.type,
+          synthesizedText: result.synthesizedText,
+        })
+      } catch (saveErr) {
+        // Non-fatal: the widget still generated fine, it just won't survive a reload.
+        console.error('Failed to save Studio generation:', saveErr)
+      }
     } catch (err) {
       setError(err.message)
     } finally {
@@ -91,16 +129,36 @@ export default function AIStudio({ user }) {
 
     try {
       const conversationId = await getOrCreateConversation(user.id, targetUserId)
-      const { error: insertError } = await supabase.from('messages').insert({
-        conversation_id: conversationId,
-        sender_id: user.id,
-        message_type: 'artifact',
-        content: `Shared an interactive widget: ${activeArtifact.title}`,
-        artifact_title: activeArtifact.title,
-        artifact_html: activeArtifact.html,
-      })
 
-      if (insertError) throw insertError
+      if (liveShare) {
+        const sessionId = await createGameSession({
+          hostId: user.id,
+          guestId: targetUserId,
+          title: activeArtifact.title,
+          html: activeArtifact.html,
+        })
+        const { error: insertError } = await supabase.from('messages').insert({
+          conversation_id: conversationId,
+          sender_id: user.id,
+          message_type: 'game',
+          content: `Invited you to play live: ${activeArtifact.title}`,
+          artifact_title: activeArtifact.title,
+          artifact_html: activeArtifact.html,
+          game_session_id: sessionId,
+        })
+        if (insertError) throw insertError
+      } else {
+        const { error: insertError } = await supabase.from('messages').insert({
+          conversation_id: conversationId,
+          sender_id: user.id,
+          message_type: 'artifact',
+          content: `Shared an interactive widget: ${activeArtifact.title}`,
+          artifact_title: activeArtifact.title,
+          artifact_html: activeArtifact.html,
+        })
+        if (insertError) throw insertError
+      }
+
       setShared(true)
     } catch (err) {
       setError(err.message)
@@ -125,7 +183,11 @@ export default function AIStudio({ user }) {
         }}
       >
         <div style={{ flex: 1, overflowY: 'auto', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          {transcript.length === 0 && !generating && (
+          {!historyLoaded && (
+            <div style={{ color: '#94a3b8', fontSize: '13px' }}>Loading history...</div>
+          )}
+
+          {historyLoaded && transcript.length === 0 && !generating && (
             <div style={{ color: '#94a3b8', fontSize: '13px' }}>
               Describe a widget below and watch it get built live.
             </div>
@@ -235,6 +297,10 @@ export default function AIStudio({ user }) {
                 </option>
               ))}
             </select>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', color: '#475569' }}>
+              <input type="checkbox" checked={liveShare} onChange={(e) => setLiveShare(e.target.checked)} />
+              Play live together (syncs game state in real time)
+            </label>
             <button
               onClick={handleShare}
               disabled={!targetUserId || sharing}
@@ -249,9 +315,13 @@ export default function AIStudio({ user }) {
                 opacity: !targetUserId || sharing ? 0.7 : 1,
               }}
             >
-              {sharing ? 'Sharing...' : 'Share to Chat'}
+              {sharing ? 'Sharing...' : liveShare ? 'Invite to Play Live' : 'Share to Chat'}
             </button>
-            {shared && <div style={{ color: '#16a34a', fontSize: '12px' }}>Shared!</div>}
+            {shared && (
+              <div style={{ color: '#16a34a', fontSize: '12px' }}>
+                {liveShare ? 'Invite sent!' : 'Shared!'}
+              </div>
+            )}
           </div>
         )}
 

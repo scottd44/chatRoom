@@ -1,239 +1,503 @@
 import { THEME_PRESET_IDS } from './albumThemePresets'
+import { ALBUM_BLOCK_CATALOG_DOCS } from '../components/albums/blockCatalog'
+import { sanitizeBlockHtml, collectPhotoIds } from './albumBlockHtml'
+import { composeChapterHtml, composeHeroHtml, appendMissingPhotos } from './albumComposer'
+import { generateJSON } from './aiText'
 
-const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY
-const GEMINI_GENERATE_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent'
+// Album generation runs in two phases instead of one monolithic call.
+//
+// Phase 1 (art direction) is one small, fast call: pick the theme, name the
+// album, and write a title + blurb + one-line layout brief per chapter. It sees
+// the whole album, so the result is coherent across chapters.
+//
+// Phase 2 fans out: one call per chapter (plus the hero), run in parallel,
+// each seeing only the art direction and its own photos. This is what makes
+// the output good — a single call authoring HTML for 8 chapters at once runs
+// long, degrades badly toward the end, and risks truncating the whole album.
+// Fanning out also means one bad chapter is one bad chapter: it falls back to
+// the deterministic composer while every other chapter is unaffected.
+//
+// Everything is best-effort. A failed phase 1 still produces a complete album
+// via albumComposer.js; a failed chapter in phase 2 produces a composed
+// chapter. Generation never leaves the user with nothing.
 
 const WARM_COOL_BIAS = ['warmer', 'neutral', 'cooler']
+const CHAPTER_CONCURRENCY = 4
 
-const SYSTEM_INSTRUCTION = `You are a creative director for a photo album app. You never write HTML, CSS, or JS,
-and you never invent raw colors — you only classify.
+const ART_DIRECTION_SYSTEM = `You are the creative director of a high-end photo album. You are NOT writing HTML in this
+step — you are setting the direction that a layout designer will execute.
 
-You are given a set of pre-computed location "chapters" (each already has a stable chapterId, a
-locationLabel, a dateRange, and the photoIds that belong to it — this grouping is fixed, computed
-deterministically, and must NOT be changed) plus overall stats (city/country/photo counts, date range) and
-the user's instruction. Your job:
+You get pre-computed location "chapters" (grouping is fixed and must not change), each photo's
+caption and shape, and the user's instruction. Return:
 
-1. Pick the single best-fitting theme preset id for the whole album's vibe from the given enum (e.g. an
-   editorial dark/gold preset for a sophisticated city trip, a soft pastel preset for a baby shower, a warm
-   film preset for a nostalgic road trip, a vibrant tropical preset for a beach trip, etc).
-2. Optionally nudge the preset's accent color with a small hue shift (-30 to 30) and a warm/cool bias — keep
-   this subtle, it's a tuning knob, not a redesign.
-3. Write hero copy: a short uppercase eyebrow (e.g. "SPRING 2026 · EUROPE"), a headline (required, evocative
-   but not overwrought), an optional one-line subtitle, and pick a heroPhotoId (any photo id from any
-   chapter — prefer a striking, landscape-oriented one).
-4. For EVERY chapterId given to you, write a short title (usually the locationLabel or a lightly stylized
-   version of it), an optional one-sentence blurb, a flagEmoji if the country is identifiable, and
-   optionally pick one featuredPhotoId from that chapter's own photoIds to display larger. You may also add
-   a short quote (a caption-style line, optionally tied to one photo id from that chapter) if it fits.
+1. themePreset — the single best-fitting preset id for this album's mood, plus an optional subtle
+   accent hue shift / warm-cool bias. A tuning knob, not a redesign.
+2. albumTitle — a short, evocative title (2-5 words). Not "My Trip" or "Photo Album"; something
+   specific to these places and this moment. albumSubtitle is one quiet supporting line.
+3. voice — one sentence describing the writing and design voice for this album, which the layout
+   designer will follow (e.g. "spare and wintry, lots of negative space, understated captions").
+4. For EVERY chapterId given: a short plain-text title (usually the locationLabel, lightly
+   stylized), a flagEmoji if the country is identifiable, a 1-2 sentence blurb in the album's voice,
+   and layoutNote — a brief brief for the layout designer describing the arrangement THIS chapter
+   should use.
+
+Vary layoutNote meaningfully from chapter to chapter (grid vs. masonry vs. one full-bleed hero shot
+vs. collage vs. text-and-photo split) so the finished album has real rhythm. Take the photo count
+and orientations into account: three portraits want a different arrangement than twelve mixed shots.
+
+If an existing art direction is supplied, this is an edit. Keep the theme, album title and every
+chapter's direction stable, and change only what the instruction asks for — unless the instruction
+clearly calls for a redesign ("change the theme", "make it feel...", "redo the layout").`
+
+const LAYOUT_SYSTEM = `You are a front-end designer laying out one section of a photo album. Return a single HTML
+fragment as bodyHtml, built from the design system below. Nothing about this should look
+templated — compose it for these specific photos.
+
+${ALBUM_BLOCK_CATALOG_DOCS}
 
 Rules:
-- Reference photos and chapters ONLY by the ids given to you. Never invent an id.
-- Do not omit any chapterId from your response — every chapter needs at least a title.
-- Keep the existing themePreset stable across incremental additions (don't re-theme the whole album for one
-  new photo) unless the instruction clearly asks for a redesign (e.g. "change the theme", "make it feel...").
-- If a targetPhotoId is given, set featuredPhotoId on whichever chapter contains that photo when the
-  instruction implies making it bigger/more prominent.
-- If a targetChapterId is given, focus the instruction's effect on that chapter specifically.
-- This may be a refinement of an existing album with no new photos — apply the instruction as a targeted
-  edit to the existing design rather than starting over, unless it clearly asks for a full redesign.`
+- Use EVERY photo id you are given, exactly once. Never invent an id you were not given.
+- Follow the art direction's voice and this section's layout brief.
+- For a chapter: its title, number and date are ALREADY rendered as a section header directly above
+  your fragment. Do not repeat the title as a heading — start from the prose.
+- Weave the narrative text through the layout — a blurb early, maybe a pull-quote or a subhead
+  partway down — rather than stacking all the text above all the photos.
+- Photo captions are given to you: use them as figcaption text or as a pull-quote where they earn
+  it, and put a short description in every img's alt.
+- Choose aspect classes from each photo's real orientation so nothing is stretched or beheaded, and
+  leave photos uncropped (no aspect class) in masonry/collage/stack layouts.
+- Return only the fragment. No <html>, <body>, or <style>.`
 
-const albumDesignSchema = {
+const themeTuningSchema = {
+  type: 'OBJECT',
+  properties: {
+    accentHueShift: { type: 'INTEGER' },
+    warmCoolBias: { type: 'STRING', enum: WARM_COOL_BIAS },
+  },
+}
+
+const artDirectionSchema = {
   type: 'OBJECT',
   properties: {
     themePreset: { type: 'STRING', enum: THEME_PRESET_IDS },
-    themeTuning: {
-      type: 'OBJECT',
-      properties: {
-        accentHueShift: { type: 'INTEGER' },
-        warmCoolBias: { type: 'STRING', enum: WARM_COOL_BIAS },
-      },
-    },
-    hero: {
-      type: 'OBJECT',
-      properties: {
-        eyebrow: { type: 'STRING' },
-        headline: { type: 'STRING' },
-        subtitle: { type: 'STRING' },
-        heroPhotoId: { type: 'INTEGER' },
-      },
-      required: ['headline'],
-    },
+    themeTuning: themeTuningSchema,
+    albumTitle: { type: 'STRING' },
+    albumSubtitle: { type: 'STRING' },
+    voice: { type: 'STRING' },
     chapters: {
       type: 'ARRAY',
       items: {
         type: 'OBJECT',
         properties: {
           chapterId: { type: 'STRING' },
-          flagEmoji: { type: 'STRING' },
           title: { type: 'STRING' },
+          flagEmoji: { type: 'STRING' },
           blurb: { type: 'STRING' },
-          featuredPhotoId: { type: 'INTEGER' },
-          quote: {
-            type: 'OBJECT',
-            properties: {
-              text: { type: 'STRING' },
-              photoId: { type: 'INTEGER' },
-            },
-          },
+          layoutNote: { type: 'STRING' },
         },
         required: ['chapterId', 'title'],
       },
     },
   },
-  required: ['themePreset', 'hero', 'chapters'],
+  required: ['themePreset', 'albumTitle', 'chapters'],
 }
 
-function sanitizeThemePreset(parsed) {
+const bodyHtmlSchema = {
+  type: 'OBJECT',
+  properties: { bodyHtml: { type: 'STRING' } },
+  required: ['bodyHtml'],
+}
+
+async function callGemini({ system, user, schema, retries = 1 }) {
+  let lastError
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await generateJSON({ system, user, schema })
+    } catch (err) {
+      // A truncated or malformed body is worth one more roll of the dice; a
+      // missing key or a hard API error is not, and generateJSON has already
+      // tried every model/provider fallback.
+      lastError = err
+    }
+  }
+  throw lastError
+}
+
+async function mapWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length)
+  let cursor = 0
+
+  async function run() {
+    while (cursor < items.length) {
+      const index = cursor++
+      results[index] = await worker(items[index], index)
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
+  return results
+}
+
+function orientationOf(photo) {
+  if (!photo?.width || !photo?.height) return 'unknown'
+  const ratio = photo.width / photo.height
+  if (ratio > 1.15) return 'landscape'
+  if (ratio < 0.87) return 'portrait'
+  return 'square'
+}
+
+function photoPayload(photo) {
+  return {
+    id: photo.id,
+    caption: photo.caption || null,
+    orientation: orientationOf(photo),
+    width: photo.width ?? null,
+    height: photo.height ?? null,
+    takenAt: photo.taken_at ?? null,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1 — art direction
+// ---------------------------------------------------------------------------
+
+function sanitizeArtDirection(parsed, chapters, albumName) {
   const themePreset = THEME_PRESET_IDS.includes(parsed?.themePreset) ? parsed.themePreset : 'editorialDarkGold'
   const tuning = parsed?.themeTuning ?? {}
   const accentHueShift =
     typeof tuning.accentHueShift === 'number' ? Math.max(-30, Math.min(30, tuning.accentHueShift)) : 0
   const warmCoolBias = WARM_COOL_BIAS.includes(tuning.warmCoolBias) ? tuning.warmCoolBias : 'neutral'
-  return { themePreset, themeTuning: { accentHueShift, warmCoolBias } }
-}
 
-function pickFallbackHeroPhotoId(photos) {
-  const landscapeish = photos.find((p) => !p.width || !p.height || p.width >= p.height)
-  return (landscapeish ?? photos[0])?.id
-}
-
-function sanitizeHero(parsed, photos) {
-  const validIds = new Set(photos.map((p) => p.id))
-  const hero = parsed?.hero ?? {}
-  const heroPhotoId = validIds.has(hero.heroPhotoId) ? hero.heroPhotoId : pickFallbackHeroPhotoId(photos)
-
-  return {
-    eyebrow: typeof hero.eyebrow === 'string' ? hero.eyebrow : undefined,
-    headline: typeof hero.headline === 'string' && hero.headline.trim() ? hero.headline.trim() : 'Untitled Album',
-    subtitle: typeof hero.subtitle === 'string' ? hero.subtitle : undefined,
-    heroPhotoId,
-  }
-}
-
-// Merges Gemini's narrative fields onto the precomputed chapters — never
-// trusts Gemini for photoIds/lat/lon/dateRange, and appends a fallback entry
-// for any precomputed chapter Gemini omitted so no photo is ever dropped.
-function sanitizeChapters(parsed, precomputedChapters, photos) {
-  const validIds = new Set(photos.map((p) => p.id))
-  const byId = new Map(precomputedChapters.map((c) => [c.chapterId, c]))
-  const narrativeById = new Map(
+  const byId = new Map(
     (Array.isArray(parsed?.chapters) ? parsed.chapters : [])
-      .filter((c) => byId.has(c?.chapterId))
+      .filter((c) => c && typeof c.chapterId === 'string')
       .map((c) => [c.chapterId, c])
   )
 
-  return precomputedChapters.map((chapter) => {
-    const narrative = narrativeById.get(chapter.chapterId)
-    const photoIdSet = new Set(chapter.photoIds)
+  const text = (value, fallback = '') =>
+    typeof value === 'string' && value.trim() ? value.trim() : fallback
 
-    const featuredPhotoId =
-      narrative?.featuredPhotoId != null && photoIdSet.has(narrative.featuredPhotoId)
-        ? narrative.featuredPhotoId
-        : undefined
-
-    const quote =
-      narrative?.quote && typeof narrative.quote.text === 'string'
-        ? {
-            text: narrative.quote.text,
-            photoId: photoIdSet.has(narrative.quote.photoId) ? narrative.quote.photoId : undefined,
-          }
-        : undefined
-
-    return {
-      ...chapter,
-      title: typeof narrative?.title === 'string' && narrative.title.trim() ? narrative.title.trim() : chapter.locationLabel,
-      blurb: typeof narrative?.blurb === 'string' ? narrative.blurb : undefined,
-      flagEmoji: typeof narrative?.flagEmoji === 'string' ? narrative.flagEmoji : undefined,
-      featuredPhotoId,
-      quote,
-    }
-  }).filter((chapter) => chapter.photoIds.some((id) => validIds.has(id)))
-}
-
-export function sanitizeDesign(parsed, precomputedChapters, photos) {
-  const { themePreset, themeTuning } = sanitizeThemePreset(parsed)
   return {
     themePreset,
-    themeTuning,
-    hero: sanitizeHero(parsed, photos),
-    chapters: sanitizeChapters(parsed, precomputedChapters, photos),
+    themeTuning: { accentHueShift, warmCoolBias },
+    albumTitle: text(parsed?.albumTitle, albumName || 'Untitled Album'),
+    albumSubtitle: text(parsed?.albumSubtitle),
+    voice: text(parsed?.voice),
+    // Keyed by the precomputed chapters, never by Gemini's list, so an omitted
+    // or hallucinated chapterId can't add or drop a chapter.
+    chapters: chapters.map((chapter) => {
+      const c = byId.get(chapter.chapterId)
+      return {
+        chapterId: chapter.chapterId,
+        title: text(c?.title, chapter.locationLabel),
+        flagEmoji: text(c?.flagEmoji) || undefined,
+        blurb: text(c?.blurb),
+        layoutNote: text(c?.layoutNote),
+      }
+    }),
   }
 }
 
-// chapters: output of clusterPhotosIntoChapters() — the fixed, deterministic grouping
-// photos: full current photo rows for the album
-// existingDesign: previous {themePreset, themeTuning, hero, chapters} for incremental edits, or null
+function fallbackArtDirection(chapters, albumName) {
+  return {
+    themePreset: 'editorialDarkGold',
+    themeTuning: { accentHueShift: 0, warmCoolBias: 'neutral' },
+    albumTitle: albumName || 'Untitled Album',
+    albumSubtitle: '',
+    voice: '',
+    chapters: chapters.map((chapter) => ({
+      chapterId: chapter.chapterId,
+      title: chapter.locationLabel,
+      flagEmoji: undefined,
+      blurb: '',
+      layoutNote: '',
+    })),
+  }
+}
+
+async function generateArtDirection({ chapters, photosById, albumName, instruction, existingDesign }) {
+  const dates = chapters.flatMap((c) => [c.dateRange?.start, c.dateRange?.end]).filter(Boolean).sort()
+
+  const user = JSON.stringify({
+    albumName,
+    instruction,
+    existingArtDirection: existingDesign
+      ? {
+          themePreset: existingDesign.themePreset,
+          themeTuning: existingDesign.themeTuning,
+          albumTitle: existingDesign.albumTitle,
+          albumSubtitle: existingDesign.albumSubtitle,
+          voice: existingDesign.voice,
+          chapters: (existingDesign.chapters ?? []).map((c) => ({
+            chapterId: c.chapterId,
+            title: c.title,
+            flagEmoji: c.flagEmoji,
+            blurb: c.blurb,
+            layoutNote: c.layoutNote,
+          })),
+        }
+      : null,
+    stats: {
+      cityCount: new Set(chapters.map((c) => c.city).filter(Boolean)).size,
+      countryCount: new Set(chapters.map((c) => c.country).filter(Boolean)).size,
+      photoCount: Object.keys(photosById).length,
+      dateRange: dates.length ? { start: dates[0], end: dates.at(-1) } : null,
+    },
+    chapters: chapters.map((c) => ({
+      chapterId: c.chapterId,
+      locationLabel: c.locationLabel,
+      city: c.city,
+      country: c.country,
+      dateRange: c.dateRange,
+      photoCount: c.photoIds.length,
+      photos: c.photoIds.map((id) => photoPayload(photosById[id])).filter(Boolean),
+    })),
+  })
+
+  const parsed = await callGemini({ system: ART_DIRECTION_SYSTEM, user, schema: artDirectionSchema })
+  return sanitizeArtDirection(parsed, chapters, albumName)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 — per-section HTML
+// ---------------------------------------------------------------------------
+
+// Guarantees the stored HTML references every photo in the section exactly
+// once: unreferenced photos are appended in a composed block, and duplicate
+// references are left alone (a photo repeating is a design choice, a photo
+// disappearing is data loss).
+function repairCoverage(html, sectionPhotos, variant) {
+  const referenced = new Set(collectPhotoIds(html).map(String))
+  const missing = sectionPhotos.filter((p) => !referenced.has(String(p.id)))
+  return appendMissingPhotos(html, missing, variant)
+}
+
+async function generateChapterHtml({ chapter, direction, artDirection, chapterPhotos, instruction, index }) {
+  const user = JSON.stringify({
+    artDirection: {
+      albumTitle: artDirection.albumTitle,
+      voice: artDirection.voice,
+      themePreset: artDirection.themePreset,
+    },
+    section: {
+      kind: 'chapter',
+      title: direction.title,
+      blurb: direction.blurb,
+      layoutBrief: direction.layoutNote,
+      dateRange: chapter.dateRange,
+      locationLabel: chapter.locationLabel,
+      positionInAlbum: index + 1,
+    },
+    instruction: instruction || null,
+    photos: chapterPhotos.map(photoPayload),
+  })
+
+  const parsed = await callGemini({ system: LAYOUT_SYSTEM, user, schema: bodyHtmlSchema })
+  return sanitizeBlockHtml(parsed?.bodyHtml, new Set(chapterPhotos.map((p) => String(p.id))))
+}
+
+async function generateHeroHtml({ artDirection, photos, instruction }) {
+  // The hero gets a curated shortlist rather than every photo — it should be
+  // choosing between a handful of strong candidates, not scanning 200 ids.
+  const candidates = photos.slice(0, 24)
+
+  const user = JSON.stringify({
+    artDirection: {
+      albumTitle: artDirection.albumTitle,
+      albumSubtitle: artDirection.albumSubtitle,
+      voice: artDirection.voice,
+      themePreset: artDirection.themePreset,
+    },
+    section: {
+      kind: 'hero',
+      brief:
+        'The opening of the album. Lead with one strong full-bleed image using ab-overlay with the ' +
+        'album title laid over it (ab-display), or a bold asymmetric split. Use only 1-3 photos — ' +
+        'this is an opening statement, not a gallery. Do not use every photo listed.',
+    },
+    instruction: instruction || null,
+    photos: candidates.map(photoPayload),
+  })
+
+  const parsed = await callGemini({ system: LAYOUT_SYSTEM, user, schema: bodyHtmlSchema })
+  // No coverage repair here: the hero is meant to be selective.
+  return sanitizeBlockHtml(parsed?.bodyHtml, new Set(candidates.map((p) => String(p.id))))
+}
+
+// ---------------------------------------------------------------------------
+// Orchestration
+// ---------------------------------------------------------------------------
+
+function sameIdSet(a = [], b = []) {
+  if (a.length !== b.length) return false
+  const setB = new Set(b.map(String))
+  return a.every((id) => setB.has(String(id)))
+}
+
+// chapters:      output of clusterPhotosIntoChapters() — the fixed grouping
+// photos:        full current photo rows for the album
+// existingDesign: previous design for incremental edits, or null
+// targetChapterId / targetPhotoId: scope a refinement to one chapter
+// onProgress:    (message) => void, for live status in the UI
 export async function generateAlbumDesign({
   chapters,
   photos,
+  albumName,
   existingDesign,
   instruction,
   targetPhotoId,
   targetChapterId,
+  onProgress = () => {},
 }) {
-  if (!GEMINI_API_KEY) {
-    throw new Error('Missing VITE_GEMINI_API_KEY in your .env.local')
+  const photosById = Object.fromEntries(photos.map((p) => [p.id, p]))
+  const existingChapterById = new Map((existingDesign?.chapters ?? []).map((c) => [c.chapterId, c]))
+
+  // A photo-targeted refinement is a chapter-targeted one for whichever
+  // chapter owns that photo.
+  const scopedChapterId =
+    targetChapterId ??
+    (targetPhotoId != null
+      ? chapters.find((c) => c.photoIds.some((id) => String(id) === String(targetPhotoId)))?.chapterId
+      : null)
+
+  let artDirection
+  let warning = ''
+
+  if (scopedChapterId && existingDesign) {
+    // Targeted edit: don't re-run art direction at all. Reusing it verbatim is
+    // what keeps the theme and every other chapter byte-identical.
+    artDirection = {
+      themePreset: existingDesign.themePreset,
+      themeTuning: existingDesign.themeTuning,
+      albumTitle: existingDesign.albumTitle,
+      albumSubtitle: existingDesign.albumSubtitle,
+      voice: existingDesign.voice,
+      chapters: chapters.map((chapter) => {
+        const prev = existingChapterById.get(chapter.chapterId)
+        return {
+          chapterId: chapter.chapterId,
+          title: prev?.title ?? chapter.locationLabel,
+          flagEmoji: prev?.flagEmoji,
+          blurb: prev?.blurb ?? '',
+          layoutNote: prev?.layoutNote ?? '',
+        }
+      }),
+    }
+  } else {
+    onProgress('Setting the art direction...')
+    try {
+      artDirection = await generateArtDirection({
+        chapters,
+        photosById,
+        albumName,
+        instruction,
+        existingDesign,
+      })
+    } catch (err) {
+      console.error('Art direction failed, composing the album deterministically:', err)
+      artDirection = fallbackArtDirection(chapters, albumName)
+      warning = 'Design AI was unavailable, so this album was laid out automatically. Try Refine again later.'
+    }
   }
 
-  const chapterIdByPhotoId = new Map()
-  for (const chapter of chapters) {
-    for (const id of chapter.photoIds) chapterIdByPhotoId.set(id, chapter.chapterId)
+  const directionById = new Map(artDirection.chapters.map((c) => [c.chapterId, c]))
+
+  // Which sections actually need regenerating. Everything else is reused
+  // verbatim — the single biggest factor in both speed and edit stability.
+  function chapterNeedsWork(chapter) {
+    const prev = existingChapterById.get(chapter.chapterId)
+    if (!prev?.bodyHtml) return true
+    if (scopedChapterId) return chapter.chapterId === scopedChapterId
+    if (!existingDesign) return true
+    // Regenerate a chapter whose photo set changed, or whose art direction
+    // moved; leave untouched chapters exactly as they were.
+    if (!sameIdSet(chapter.photoIds, prev.photoIds)) return true
+    const dir = directionById.get(chapter.chapterId)
+    return prev.title !== dir?.title || prev.blurb !== dir?.blurb || prev.layoutNote !== dir?.layoutNote
   }
 
-  const cityCount = new Set(chapters.map((c) => c.city).filter(Boolean)).size
-  const countryCount = new Set(chapters.map((c) => c.country).filter(Boolean)).size
-  const dates = chapters.flatMap((c) => [c.dateRange.start, c.dateRange.end]).filter(Boolean)
+  const work = chapters.map((chapter, index) => ({ chapter, index, needed: chapterNeedsWork(chapter) }))
+  const todo = work.filter((w) => w.needed)
 
-  const userPrompt = JSON.stringify({
-    instruction,
-    existingDesign: existingDesign ?? null,
-    targetPhotoId: targetPhotoId ?? null,
-    targetChapterId: targetChapterId ?? null,
-    chapters: chapters.map((c) => ({
-      chapterId: c.chapterId,
-      locationLabel: c.locationLabel,
-      dateRange: c.dateRange,
-      photoIds: c.photoIds,
-    })),
-    photos: photos.map((p) => ({
-      id: p.id,
-      caption: p.caption,
-      takenAt: p.taken_at,
-      chapterId: chapterIdByPhotoId.get(p.id) ?? null,
-    })),
-    stats: {
-      cityCount,
-      countryCount,
-      photoCount: photos.length,
-      dateRange: dates.length ? { start: dates.sort()[0], end: dates.sort().at(-1) } : null,
-    },
+  let completed = 0
+  const total = todo.length + (scopedChapterId && existingDesign?.hero?.bodyHtml ? 0 : 1)
+  const tick = (label) => {
+    completed += 1
+    onProgress(`Designing ${label} (${completed}/${total})...`)
+  }
+
+  const heroPromise = (async () => {
+    if (scopedChapterId && existingDesign?.hero?.bodyHtml) return existingDesign.hero
+    try {
+      const bodyHtml = await generateHeroHtml({ artDirection, photos, instruction })
+      tick('the opening')
+      if (bodyHtml) return { bodyHtml }
+    } catch (err) {
+      console.error('Hero layout failed, composing it deterministically:', err)
+      tick('the opening')
+    }
+    return {
+      bodyHtml: composeHeroHtml(photos, {
+        title: artDirection.albumTitle,
+        subtitle: artDirection.albumSubtitle,
+      }),
+    }
+  })()
+
+  const generated = new Map()
+  await mapWithConcurrency(todo, CHAPTER_CONCURRENCY, async ({ chapter, index }) => {
+    const direction = directionById.get(chapter.chapterId)
+    const chapterPhotos = chapter.photoIds.map((id) => photosById[id]).filter(Boolean)
+
+    let bodyHtml = ''
+    try {
+      bodyHtml = await generateChapterHtml({
+        chapter,
+        direction,
+        artDirection,
+        chapterPhotos,
+        instruction: scopedChapterId === chapter.chapterId || !existingDesign ? instruction : null,
+        index,
+      })
+    } catch (err) {
+      console.error(`Layout failed for chapter "${chapter.chapterId}", composing it deterministically:`, err)
+    }
+
+    if (!bodyHtml) bodyHtml = composeChapterHtml(chapter, chapterPhotos, index)
+    generated.set(chapter.chapterId, repairCoverage(bodyHtml, chapterPhotos, index))
+    tick(direction?.title ?? chapter.locationLabel)
   })
 
-  const response = await fetch(`${GEMINI_GENERATE_ENDPOINT}?key=${GEMINI_API_KEY}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
-      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        responseSchema: albumDesignSchema,
-      },
-    }),
+  const hero = await heroPromise
+
+  const finalChapters = chapters.map((chapter, index) => {
+    const direction = directionById.get(chapter.chapterId)
+    const prev = existingChapterById.get(chapter.chapterId)
+    const chapterPhotos = chapter.photoIds.map((id) => photosById[id]).filter(Boolean)
+    const bodyHtml =
+      generated.get(chapter.chapterId) ??
+      // A reused chapter still gets a coverage check: its photo set is
+      // unchanged, but a photo could have been deleted out from under it.
+      repairCoverage(prev?.bodyHtml ?? composeChapterHtml(chapter, chapterPhotos, index), chapterPhotos, index)
+
+    return {
+      ...chapter,
+      title: direction?.title ?? chapter.locationLabel,
+      flagEmoji: direction?.flagEmoji,
+      blurb: direction?.blurb ?? '',
+      layoutNote: direction?.layoutNote ?? '',
+      bodyHtml,
+    }
   })
 
-  if (!response.ok) {
-    const errorText = await response.text()
-    throw new Error(`Gemini design request failed (${response.status}): ${errorText}`)
+  return {
+    themePreset: artDirection.themePreset,
+    themeTuning: artDirection.themeTuning,
+    albumTitle: artDirection.albumTitle,
+    albumSubtitle: artDirection.albumSubtitle,
+    voice: artDirection.voice,
+    hero,
+    chapters: finalChapters,
+    warning,
   }
-
-  const data = await response.json()
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text
-  if (!text) {
-    throw new Error('Gemini returned no design JSON.')
-  }
-
-  const parsed = JSON.parse(text)
-  return sanitizeDesign(parsed, chapters, photos)
 }

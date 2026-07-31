@@ -32,6 +32,16 @@ export default function AlbumModal({ albumId, onClose }) {
     }
   }, [albumId])
 
+  useEffect(() => {
+    function onKeyDown(e) {
+      // Defer to the photo lightbox if one is open — otherwise a single Escape
+      // would close the photo and the whole album together.
+      if (e.key === 'Escape' && !document.querySelector('[data-album-lightbox]')) onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
   return (
     <div
       style={{
