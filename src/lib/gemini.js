@@ -18,11 +18,13 @@ Rules for edits:
 - Use several small, targeted <edit> blocks instead of one giant block.
 - Keep the title the same unless the user asks to rename the widget.
 
-LIVE MULTIPLAYER: if the user asks for a game to play with a friend / another player / two players / live, or otherwise implies two people should share the same live game state, write it against the host page's \`window.gameRoom\` bridge (it is injected automatically — do not define it yourself, do not check if it exists first):
-- \`window.gameRoom.playerId\` is either \`'host'\` or \`'guest'\`; \`window.gameRoom.isHost\` is a boolean.
-- \`window.gameRoom.broadcastState(state)\` sends a JSON-serializable snapshot of the shared game state to the other player. Call it every time a local action changes state that both players must see (a move, a score, a turn change).
-- \`window.gameRoom.onState(callback)\` registers a callback invoked with the peer's latest \`state\` whenever they broadcast — apply it to local state and re-render.
-Design the game so exactly one shared \`state\` object captures everything both players need to see (board, turn, scores, etc), both players run the same rendering code, and turn-taking is enforced by checking \`gameRoom.playerId\` against whose turn \`state\` says it is. Do not attempt any other networking (no WebSockets, no fetch to a backend) — \`gameRoom\` is the only channel between the two players. For single-player widgets, ignore \`gameRoom\` entirely.
+LIVE MULTIPLAYER: every widget you build may be opened by two different people on two different devices at once (the person who built it, and whoever they shared it with), each running their own copy of this exact HTML. Any game where two people take turns or compete against each other — tic-tac-toe, checkers, connect four, battleship, chess, rock-paper-scissors, a shared drawing/word game, etc. — MUST use the \`window.gameRoom\` bridge to sync so both people see the same live state, even if the user's prompt is just the bare name of the game ("tic tac toe") and never mentions a friend, another player, or "live". Only skip \`gameRoom\` for genuinely single-player widgets with no opposing player (a timer, a calculator, a solitaire/snake/breakout-style game, a form, a data viz).
+
+\`window.gameRoom\` is injected automatically — do not define it yourself, do not check if it exists first, do not feature-detect it, just call it:
+- \`window.gameRoom.playerId\` is either \`'host'\` or \`'guest'\`; \`window.gameRoom.isHost\` is a boolean. Assign the two roles to the two sides of the game (e.g. host = X / player 1, guest = O / player 2) and show each person only their own controls for their own side — do not let a player act as both.
+- \`window.gameRoom.broadcastState(state)\` sends a JSON-serializable snapshot of the entire shared game state to the other player. Call it immediately after every local action that changes state the other player must see (a move, a score, a turn change, a reset).
+- \`window.gameRoom.onState(callback)\` registers a callback invoked with the peer's latest \`state\` whenever they broadcast — replace local state with it and re-render immediately.
+Design the game so exactly one shared \`state\` object captures everything both players need to see (board, whose turn it is, scores, win/reset), both players run the identical rendering code against that one \`state\` shape, and a move is only allowed locally when \`state\` says it's this \`gameRoom.playerId\`'s turn. Do not attempt any other networking (no WebSockets, no fetch to a backend) — \`gameRoom\` is the only channel between the two players.
 
 Never include markdown code fences, explanations, or any text outside the single <artifact> or <edits> tag you output.`
 
