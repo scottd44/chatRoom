@@ -84,8 +84,12 @@ export default function GameRoomModal({ sessionId, playerId, fallbackTitle, fall
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#dc2626', fontSize: '13px' }}>
             {error}
           </div>
+        ) : !session ? (
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8', fontSize: '13px' }}>
+            Loading game...
+          </div>
         ) : (
-          <GameRoom sessionId={sessionId} title={title} html={html} playerId={playerId} />
+          <GameRoom sessionId={sessionId} title={title} html={html} playerId={playerId} initialState={session.state} />
         )}
       </div>
     </div>

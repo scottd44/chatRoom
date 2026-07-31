@@ -1,20 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { buildLiveGameHtml, subscribeGameSession } from '../lib/gameSession'
+import { buildLiveGameHtml, saveGameSessionState, subscribeGameSessionState } from '../lib/gameSession'
 
-// Renders a shared game artifact and relays its `window.gameRoom` state between
-// the two players over a Supabase Realtime broadcast channel.
-export default function GameRoom({ sessionId, title, html, playerId }) {
+// Renders a shared game artifact whose state is persisted on the session row
+// and kept in sync live via Postgres realtime — so it stays current whether
+// both players are looking at it at once or one opens it after the fact.
+export default function GameRoom({ sessionId, title, html, playerId, initialState }) {
   const iframeRef = useRef(null)
   const [connected, setConnected] = useState(false)
 
-  const liveHtml = useMemo(() => buildLiveGameHtml(html, { playerId }), [html, playerId])
+  const liveHtml = useMemo(
+    () => buildLiveGameHtml(html, { playerId, initialState }),
+    [html, playerId, initialState]
+  )
 
   useEffect(() => {
-    const { channel, unsubscribe } = subscribeGameSession(sessionId, {
-      onPeerState: (payload) => {
-        if (payload.playerId === playerId) return
+    const unsubscribe = subscribeGameSessionState(sessionId, {
+      onState: (state) => {
         iframeRef.current?.contentWindow?.postMessage(
-          { source: 'game-room-host', type: 'state', playerId: payload.playerId, state: payload.state },
+          { source: 'game-room-host', type: 'state', state },
           '*'
         )
       },
@@ -24,7 +27,7 @@ export default function GameRoom({ sessionId, title, html, playerId }) {
     const handleMessage = (event) => {
       const data = event.data
       if (!data || data.source !== 'game-room-bridge' || data.type !== 'state') return
-      channel.send({ type: 'broadcast', event: 'state', payload: { playerId: data.playerId, state: data.state } })
+      saveGameSessionState(sessionId, data.state).catch((err) => console.error('Failed to save game state:', err))
     }
     window.addEventListener('message', handleMessage)
 
@@ -32,7 +35,7 @@ export default function GameRoom({ sessionId, title, html, playerId }) {
       window.removeEventListener('message', handleMessage)
       unsubscribe()
     }
-  }, [sessionId, playerId])
+  }, [sessionId])
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
