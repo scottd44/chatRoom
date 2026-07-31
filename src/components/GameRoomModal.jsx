@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { getGameSession } from '../lib/gameSession'
+import { useIsMobile } from '../lib/useIsMobile'
 import GameRoom from './GameRoom'
 
 export default function GameRoomModal({ sessionId, playerId, fallbackTitle, fallbackHtml, onClose }) {
+  const isMobile = useIsMobile()
   const [session, setSession] = useState(null)
   const [error, setError] = useState('')
 
@@ -34,21 +36,23 @@ export default function GameRoomModal({ sessionId, playerId, fallbackTitle, fall
         alignItems: 'center',
         justifyContent: 'center',
         zIndex: 1000,
-        padding: '20px',
+        padding: isMobile ? 0 : '20px',
       }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
           backgroundColor: '#fff',
-          borderRadius: '12px',
-          width: 'min(800px, 100%)',
-          height: 'min(680px, 90vh)',
+          borderRadius: isMobile ? 0 : '12px',
+          width: isMobile ? '100%' : 'min(800px, 100%)',
+          height: isMobile ? '100dvh' : 'min(680px, 90vh)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
-          boxShadow: '0 20px 60px rgba(0, 0, 0, 0.3)',
+          boxShadow: isMobile ? 'none' : '0 20px 60px rgba(0, 0, 0, 0.3)',
           padding: '12px 16px',
+          paddingTop: isMobile ? 'max(12px, env(safe-area-inset-top))' : '12px',
+          paddingBottom: isMobile ? 'max(12px, env(safe-area-inset-bottom))' : '12px',
         }}
       >
         <div
@@ -57,6 +61,7 @@ export default function GameRoomModal({ sessionId, playerId, fallbackTitle, fall
             justifyContent: 'space-between',
             alignItems: 'center',
             paddingBottom: '8px',
+            flexShrink: 0,
           }}
         >
           <strong style={{ fontSize: '14px' }}>{title}</strong>
@@ -66,8 +71,8 @@ export default function GameRoomModal({ sessionId, playerId, fallbackTitle, fall
               background: 'none',
               border: '1px solid #cbd5e1',
               borderRadius: '6px',
-              padding: '4px 10px',
-              fontSize: '12px',
+              padding: '6px 12px',
+              fontSize: '13px',
               cursor: 'pointer',
               color: '#334155',
             }}

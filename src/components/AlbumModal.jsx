@@ -74,11 +74,11 @@ export default function AlbumModal({ albumId, onClose }) {
       </button>
 
       {loading ? (
-        <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>
+        <div style={{ height: '100dvh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>
           Loading album...
         </div>
       ) : error ? (
-        <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#f87171' }}>
+        <div style={{ height: '100dvh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#f87171' }}>
           {error}
         </div>
       ) : (

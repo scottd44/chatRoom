@@ -22,6 +22,7 @@ export default function AIStudio({ user }) {
   const [sharing, setSharing] = useState(false)
   const [shared, setShared] = useState(false)
   const [liveShare, setLiveShare] = useState(true)
+  const [mobileView, setMobileView] = useState('chat') // 'chat' | 'preview' — mobile only
 
   const transcriptEndRef = useRef(null)
   const streamBoxRef = useRef(null)
@@ -100,6 +101,7 @@ export default function AIStudio({ user }) {
         { id: crypto.randomUUID(), role: 'model', title: result.title, html: result.html, type: result.type },
       ])
       setActiveArtifact({ title: result.title, html: result.html })
+      if (isMobile) setMobileView('preview')
 
       try {
         await saveGeneration(user.id, {
@@ -168,16 +170,50 @@ export default function AIStudio({ user }) {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', flex: 1, minHeight: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      {isMobile && (
+        <div
+          style={{
+            display: 'flex',
+            flexShrink: 0,
+            borderBottom: '1px solid #e2e8f0',
+            backgroundColor: '#fff',
+          }}
+        >
+          {[
+            { id: 'chat', label: 'Chat' },
+            { id: 'preview', label: activeArtifact ? '▶ Preview' : 'Preview' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setMobileView(tab.id)}
+              style={{
+                flex: 1,
+                padding: '12px 8px',
+                border: 'none',
+                borderBottom: mobileView === tab.id ? '2px solid #2563eb' : '2px solid transparent',
+                background: 'none',
+                color: mobileView === tab.id ? '#2563eb' : '#64748b',
+                fontSize: '14px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', flex: 1, minHeight: 0 }}>
       <div
         style={{
+          display: isMobile && mobileView !== 'chat' ? 'none' : 'flex',
           width: isMobile ? '100%' : '380px',
-          height: isMobile ? '55%' : 'auto',
+          height: isMobile ? '100%' : 'auto',
           flexShrink: 0,
           borderRight: isMobile ? 'none' : '1px solid #e2e8f0',
-          borderBottom: isMobile ? '1px solid #e2e8f0' : 'none',
           backgroundColor: '#fff',
-          display: 'flex',
           flexDirection: 'column',
           minHeight: 0,
         }}
@@ -365,14 +401,24 @@ export default function AIStudio({ user }) {
         </form>
       </div>
 
-      <div style={{ flex: 1, padding: '16px', backgroundColor: '#f8fafc', minWidth: 0, minHeight: 0 }}>
+      <div
+        style={{
+          display: isMobile && mobileView !== 'preview' ? 'none' : 'flex',
+          flex: 1,
+          padding: isMobile ? '0' : '16px',
+          backgroundColor: '#f8fafc',
+          minWidth: 0,
+          minHeight: 0,
+        }}
+      >
         {activeArtifact ? (
           <div
             style={{
               height: '100%',
-              borderRadius: '12px',
+              width: '100%',
+              borderRadius: isMobile ? 0 : '12px',
               overflow: 'hidden',
-              border: '1px solid #e2e8f0',
+              border: isMobile ? 'none' : '1px solid #e2e8f0',
               backgroundColor: '#fff',
             }}
           >
@@ -382,6 +428,7 @@ export default function AIStudio({ user }) {
           <div
             style={{
               height: '100%',
+              width: '100%',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -393,6 +440,7 @@ export default function AIStudio({ user }) {
             {generating ? 'Building your widget...' : 'Your generated widget preview will appear here.'}
           </div>
         )}
+      </div>
       </div>
     </div>
   )

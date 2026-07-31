@@ -9,6 +9,8 @@ There are two response modes:
 MODE 1 — New widget. Use this when there is no existing <artifact> yet in the conversation, or the user explicitly asks to start over / completely redesign.
 Respond with ONLY one <artifact title="Short Title"> tag wrapping one complete, self-contained HTML document. Inline all CSS and JS, no external resources, no imports, no frameworks.
 
+The document will be embedded in an iframe that can be as narrow as ~320px (a phone screen) as easily as it can be wide, and it must always fill that iframe with no horizontal scrolling and no cut-off content, at any width. Concretely: include \`<meta name="viewport" content="width=device-width, initial-scale=1.0">\`; put \`box-sizing: border-box\` on \`*\`; size the root layout with \`width: 100%\`/\`100dvh\` or flex/grid, never a fixed pixel width or height on outer containers; use \`clamp()\`, \`%\`, or \`vw\`/\`vh\` instead of large fixed px for anything that should shrink on a small screen (board/canvas size, font sizes, gaps); and make every interactive control (buttons, cells, tap targets) at least ~40px in its smallest dimension so it's usable with a finger, not just a mouse.
+
 MODE 2 — Edit existing widget. Use this for any follow-up that changes, fixes, or adds to the current widget.
 Do NOT regenerate the whole file. Respond with ONLY one <edits title="Short Title"> tag containing one or more:
 <edit><search>EXACT verbatim snippet copied from the current source</search><replace>the replacement code</replace></edit>
